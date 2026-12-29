@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Black Rose</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none;cursor:grab}
+p{position:fixed;left:0;right:0;bottom:8px;margin:0;text-align:center;font:11px monospace;color:#5d5668;pointer-events:none;transition:opacity 1s}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<p id="hint">drag: rotate · wheel/pinch: zoom · space: pause · R: replay</p>
+<script>
+"use strict";
+const TAU=Math.PI*2, cv=document.getElementById('c'), hint=document.getElementById('hint');
+const gl=cv.getContext('webgl2',{antialias:false,alpha:false});
+if(!gl){hint.textContent='This page needs WebGL2.';throw new Error('no webgl2')}
+let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+const clamp01=x=>Math.max(0,Math.min(1,x)), lerp=(a,b,t)=>a+(b-a)*t;
+const smooth=(a,b,x)=>{const t=clamp01((x-a)/(b-a));return t*t*(3-2*t)};
+
+/* ================= glyph atlas ================= */
+const atlas=document.createElement('canvas'); atlas.width=16*64; atlas.height=6*64;
+{const a=atlas.getContext('2d'); a.fillStyle='#fff'; a.textAlign='center'; a.textBaseline='middle';
+ a.font='bold 58px ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace';
+ for(let i=1;i<95;i++) a.fillText(String.fromCharCode(32+i),(i%16)*64+32,(i/16|0)*64+34);}
+const SRC="book.open();rose.bloom(black,velvet);fire(black);dome.seal();petal[k]=k*GOLDEN_ANGLE;@#%&+=~:?*<>{}";
+let cursor=0; const nextCh=()=>SRC.charCodeAt(cursor++%SRC.length)-32||32;
+
+/* ================= scene marks =================
+   one mark = one typed character: pos3 normal3 color3 size birth group param char rand material */
+const F=16, data=[];
+const G_STATIC=0,G_COVER=1,G_LEAF=2,G_SPINE=3,G_ROSE=4,G_FALL=5,G_BURST=6;
+const MATTE=0,GOLD=1,GLOSS=2,GLOW=3;
+function mark(p,n,c,size,birth,group=G_STATIC,param=0,mat=MATTE){
+  const j=.86+rnd()*.28;
+  data.push(p[0],p[1],p[2], n[0],n[1],n[2], c[0]*j,c[1]*j,c[2]*j, size,birth,group,param,nextCh(),rnd(),mat);
+}
+const RED=[.36,.025,.075], RED2=[.20,.012,.045], GOLDC=[.60,.41,.14], GOLDD=[.33,.21,.07], PAPER=[.40,.31,.19], INK=[.16,.12,.07];
+const UP=[0,1,0];
+const BW=1.6, BD=1.15, T=.34, HY=T/2;          // book half-spread, half-depth, thickness, hinge height
+const EC=[BW/2,0];                              // emblem centre on the front cover
+const bookBirth=(x,z)=>1.05+Math.min(1,Math.hypot(x-EC[0],z-EC[1])/1.4)*1.35+rnd()*.12;
+
+/* flat board helper (cover or page) */
+function sheet(y,x0,x1,z0,z1,step,normal,colorAt,group,param,size,birthAdd=0){
+  for(let z=z0+step/2;z<z1;z+=step) for(let x=x0+step/2;x<x1;x+=step)
+    mark([x,y,z],normal,colorAt(x,z),size,bookBirth(x,z)+birthAdd,group,param);
+}
+function edges(y0,y1,x1,z,step,color,group,param,size){
+  for(let y=y0;y<=y1+1e-6;y+=step){
+    for(let x=step/2;x<x1;x+=step*1.15){mark([x,y,z],[0,0,1],color(x,y),size,bookBirth(x,z),group,param);
+      mark([x,y,-z],[0,0,-1],color(x,y),size,bookBirth(x,-z),group,param);}
+    for(let q=-z+step/2;q<z;q+=step*1.15) mark([x1,y,q],[1,0,0],color(q,y),size,bookBirth(x1,q),group,param);
+  }
+}
+const textColor=(x,z)=>{const line=Math.floor((z+BD)/.062), inked=((z+BD)/.062%1)<.5 && Math.abs(Math.abs(x)-.8)<.64 && Math.sin(x*41+line*7)>-.55; return inked?INK:PAPER};
+const velvet=(x,z)=>((Math.floor(x*52)+Math.floor(z*52))&1)?RED:RED2;
+
+/* back board and lower page block */
+sheet(-.03,0,BW+.06,-BD-.05,BD+.05,.022,UP,velvet,G_STATIC,0,.026);
+edges(-.045,-.015,BW+.06,BD+.05,.015,()=>RED,G_STATIC,0,.022);
+sheet(HY-.004,0,BW,-BD,BD,.0155,UP,textColor,G_STATIC,0,.0185);
+edges(0,HY-.012,BW,BD,.017,(a,y)=>((y/.017|0)&1)?PAPER:INK,G_STATIC,0,.02);
+/* turning leaves (upper half of the block) */
+const NLEAF=9;
+for(let i=0;i<NLEAF;i++){
+  const y=HY+.008+i*(HY-.04)/(NLEAF-1), order=(NLEAF-1-i)/(NLEAF-1);
+  sheet(y,0,BW,-BD,BD,i===0?.0155:.027,UP,textColor,G_LEAF,order,i===0?.0185:.029);
+  edges(y,y,BW,BD,.017,()=>(i&1)?PAPER:INK,G_LEAF,order,.02);
+}
+/* front cover: velvet outside, endpaper inside */
+sheet(T-.016,0,BW+.03,-BD-.02,BD+.02,.03,[0,-1,0],()=>INK,G_COVER,0,.033);
+sheet(T,0,BW+.06,-BD-.05,BD+.05,.0165,UP,velvet,G_COVER,0,.02);
+edges(T-.02,T,BW+.06,BD+.05,.01,()=>RED,G_COVER,0,.019);
+/* gilded tooling */
+const gild=(x,z,b,s=.017,c=GOLDC)=>mark([x+(rnd()-.5)*.006,T+.014+rnd()*.004,z+(rnd()-.5)*.006],UP,c,s,b,G_COVER,0,GOLD);
+function ring(cx,cz,r,w,b,dur=.7,c=GOLDC){
+  const n=Math.ceil(TAU*r/.01);
+  for(let k=0;k<n;k++) for(let q=-w;q<=w+1e-6;q+=.011){const a=k/n*TAU; gild(cx+Math.cos(a)*(r+q),cz+Math.sin(a)*(r+q),b+dur*k/n,.015,c)}
+}
+ring(EC[0],0,.085,.012,.55); ring(EC[0],0,.04,.008,.5);
+for(let k=0;k<3;k++){const a=k*TAU/3-Math.PI/2; ring(EC[0]+Math.cos(a)*.13,Math.sin(a)*.13,.185,.016,.7+k*.18)}
+ring(EC[0],0,.47,.008,1.5); ring(EC[0],0,.56,.008,1.65);
+for(let k=0;k<70;k++){const a=k/70*TAU; for(let q=0;q<1;q+=.2) gild(EC[0]+Math.cos(a+q*.09)*(.48+q*.07),Math.sin(a+q*.09)*(.48+q*.07),1.75+k/150,.012,GOLDD)}
+for(const sx of [-1,1]) for(const sz of [-1,1]){
+  const cx=EC[0]+sx*.55, cz=sz*.82;
+  for(let k=0;k<110;k++){const q=k/110, a=q*3.2*Math.PI, r=.19*(1-q*.82); gild(cx-sx*Math.cos(a)*r, cz-sz*Math.sin(a)*r, 1.9+q*.5);
+    if(k%9===0) for(let j=1;j<6;j++) gild(cx-sx*Math.cos(a)*(r+j*.012), cz-sz*Math.sin(a)*(r+j*.012), 2.2,.012,GOLDD)}
+}
+for(const m of [0,.06]){
+  for(let x=.09+m;x<BW-.05-m;x+=.012){gild(x,-BD+.05+m,2+x*.2,.015);gild(x,BD-.05-m,2+x*.2,.015)}
+  for(let z=-BD+.05+m;z<BD-.05-m;z+=.012){gild(.09+m,z,2.1,.015);gild(BW-.03-m,z,2.3,.015)}
+}
+/* spine with raised bands */
+for(let j=0;j<=22;j++){const a=j/22*Math.PI, x=-Math.sin(a)*.11, y=HY-Math.cos(a)*(HY+.03);
+  for(let z=-BD-.05;z<BD+.05;z+=.019){const band=Math.abs(((z+BD)/.46)%1-.5)<.07;
+    mark([x*(band?1.25:1),y,z],[-Math.sin(a),-Math.cos(a),0],band?GOLDD:RED,.022,bookBirth(.05,z),G_SPINE,0,band?GOLD:MATTE)}}
+
+/* ---------- lathe helper: plinth, candlesticks, candles, knob ---------- */
+function lathe(cx,cz,prof,step,size,color,mat,birth){
+  for(let i=0;i+1<prof.length;i++){
+    const [r0,y0]=prof[i],[r1,y1]=prof[i+1], L=Math.hypot(r1-r0,y1-y0), m=Math.max(1,Math.ceil(L/step));
+    let nr=y1-y0, ny=r0-r1; const nl=Math.hypot(nr,ny)||1; nr/=nl; ny/=nl;
+    for(let j=0;j<m;j++){const q=(j+.5)/m, r=lerp(r0,r1,q), y=lerp(y0,y1,q), n=Math.max(4,Math.ceil(TAU*r/step));
+      for(let k=0;k<n;k++){const a=(k+(j%2)*.5)/n*TAU, c=Math.cos(a), s=Math.sin(a);
+        mark([cx+c*r,y,cz+s*r],[c*nr,ny,s*nr],typeof color==='function'?color(a,y,r):color,size,birth(a,y,r),G_STATIC,0,mat)}}
+  }
+}
+const Y0=HY, PT=Y0+.24;                          // book surface, plinth top
+lathe(0,0,[[.93,Y0],[.97,Y0+.035],[.93,Y0+.065],[.89,Y0+.075],[.89,Y0+.18],[.93,Y0+.195],[.91,PT],[.86,PT]],.017,.021,GOLDC,GOLD,(a,y)=>5.65+(y-Y0)*2+rnd()*.3);
+lathe(0,0,[[.86,PT],[.001,PT+.001]],.019,.024,(a,y,r)=>Math.abs(r-.66)<.014||Math.abs(r-.8)<.012?GOLDD:[.15,.012,.035],MATTE,(a,y,r)=>6+r*.6+rnd()*.15);
+for(let k=0;k<30;k++){const a=k/30*TAU;
+  for(let i=0;i<20;i++){const q=i/20*TAU, r=.894, da=Math.cos(q)*.033/r;
+    mark([Math.cos(a+da)*r,Y0+.128+Math.sin(q)*.033,Math.sin(a+da)*r],[Math.cos(a+da),0,Math.sin(a+da)],[1,.78,.36],.014,6.3+k*.015,G_STATIC,0,GOLD)}}
+const CAND=[[-1.3,.12,.82],[1.3,.12,.68]];      // x, z, wax height
+const FLAMES=[];
+CAND.forEach(([x,z,h],n)=>{
+  const b=(a,y)=>5.9+n*.1+(y-Y0)*.9+rnd()*.12;
+  lathe(x,z,[[.001,Y0+.01],[.17,Y0+.01],[.16,Y0+.05],[.06,Y0+.09],[.035,Y0+.19],[.08,Y0+.24],[.03,Y0+.29],[.028,Y0+.43],[.06,Y0+.47],[.03,Y0+.5],[.095,Y0+.56],[.001,Y0+.561]],.014,.018,GOLDD,GOLD,b);
+  lathe(x,z,[[.055,Y0+.56],[.052,Y0+.56+h],[.001,Y0+.56+h+.004]],.013,.017,(a,y)=>Math.sin(a*5+y*9)>.7?[.25,.22,.30]:[.40,.36,.42],MATTE,b);
+  for(let k=0;k<26;k++) mark([x,Y0+.56+h+k*.003,z],[0,0,1],[.05,.04,.06],.012,7.2);
+  FLAMES.push([x,Y0+.56+h+.05,z]);
+});
+
+/* ---------- stem, thorns, leaves ---------- */
+const stemAt=q=>[.11*Math.sin(q*4.4)*(1-q*.35), PT+.02+q*1.42, .04*Math.sin(q*6.1)];
+const HEAD=stemAt(1);
+const growStem=q=>6.45+q*1.55;
+lathe(0,0,[[.001,PT],[.11,PT+.005],[.055,PT+.04],[.075,PT+.075],[.035,PT+.09]],.012,.016,GOLDC,GOLD,()=>6.2);
+for(let j=0;j<150;j++){const q=j/150,p=stemAt(q), r=.036-.01*q;
+  for(let k=0;k<15;k++){const a=(k+(j&1)*.5)/15*TAU;
+    mark([p[0]+Math.cos(a)*r,p[1],p[2]+Math.sin(a)*r],[Math.cos(a),0,Math.sin(a)],[.055,.26,.12],.015,growStem(q))}}
+for(let k=0;k<13;k++){const q=.08+k*.068,p=stemAt(q),a=k*2.4;
+  for(let j=0;j<9;j++){const e=j/9, r=.033+e*.055; mark([p[0]+Math.cos(a)*r,p[1]+e*e*.035,p[2]+Math.sin(a)*r],[Math.cos(a),.5,Math.sin(a)],[.22,.24,.12],.017*(1-e*.7),growStem(q)+.12)}}
+[[.22,3.3,.7],[.36,-.15,.74],[.54,2.8,.56],[.62,.45,.52]].forEach(([q,a,L],li)=>{
+  const base=stemAt(q), ca=Math.cos(a), sa=Math.sin(a), t0=growStem(q)+.15;
+  for(let j=0;j<70;j++){const v=(j+.5)/70, w=L*.33*Math.pow(Math.sin(Math.PI*Math.pow(v,.8)*.97+.03),.9)*(1+.1*((v*14%1)-.5)), along=.09+v*L;
+    const nu=Math.max(2,Math.ceil(2*w/.014));
+    for(let k=0;k<nu;k++){const u=(k+.5)/nu*2-1;
+      const y=base[1]+along*(.42-.34*v)+Math.abs(u)*w*.3-.006*Math.sin(v*48-Math.abs(u)*10);
+      const vein=Math.abs(u)<.055||((v*8-Math.abs(u)*1.7)%1+1)%1<.11;
+      mark([base[0]+ca*along-sa*u*w,y,base[2]+sa*along+ca*u*w],[-ca*.3+sa*u*.35,.75,.55-sa*.3-ca*u*.35],
+        vein?[.16,.46,.24]:[.035,.21,.11],.0175,t0+v*.55)}}
+  for(let j=0;j<14;j++){const v=j/14*.1; mark([base[0]+ca*v,base[1]+v*.42,base[2]+sa*v],[0,1,0],[.07,.28,.12],.016,t0)}
+});
+
+/* ---------- rose head: petals are (u,v) marks, shaped on the GPU ---------- */
+const S=48, NPET=34, NSEP=5, NB=NPET+NSEP, prof=new Float32Array(S*NB*4), shp=new Float32Array(NB*4), az=new Float32Array(NB), RS=.62;
+function shape(i,o){
+  const sep=i>=NPET, t=sep?1:i/(NPET-1); let r,y=0,L,a0,a1,curl=0,wm,wrap,r0;
+  if(!sep){
+    L=lerp(lerp(.60,.82,t),lerp(.56,1.08,t),o); r0=.012+.085*t;
+    a0=lerp(.50+.34*t,.10+1.35*Math.pow(t,1.25),o); a1=lerp(-.62+.10*t,-.42+1.30*Math.pow(t,1.3),o);
+    curl=1.15*o*smooth(.35,1,t); wm=lerp(.15+.19*t,.15+.38*t,o); wrap=lerp(2.7,1.12,t); az[i]=i*2.399963;
+  }else{ L=.72; r0=.08; a0=lerp(.95,1.8,o); a1=lerp(-.25,2.7,o); wm=.085; wrap=.8; az[i]=(i-NPET)*TAU/5+.5; }
+  r=r0;
+  for(let s=0;s<S;s++){
+    if(s){const v=(s-.5)/(S-1), a=a0+(a1-a0)*v+curl*v*v*v*v; r+=Math.sin(a)*L/(S-1); y+=Math.cos(a)*L/(S-1)}
+    prof.set([r,y,0,0],(i*S+s)*4);
+  }
+  shp.set([sep?1:0,wm,wrap,t],i*4);
+}
+for(let i=0;i<NB;i++){
+  shape(i,1); const sep=i>=NPET, t=sep?1:i/(NPET-1);
+  const L=sep?.72:lerp(.56,1.08,t), rows=Math.round(L/.022);
+  for(let j=0;j<rows;j++){const v=(j+.5)/rows, w=2*shp[i*4+1]*(.24+.76*Math.pow(Math.sin(v*Math.PI/2),.8)), n=Math.max(3,Math.round(w/.022));
+    for(let k=0;k<n;k++){const u=(k+.5)/n*2-1;
+      mark([u,v,i],UP,sep?[.04,.17,.08]:[.042,.032,.062],.0165,sep?7.75+v*.3:7.9+(1-t)*.3+v*.25,G_ROSE,0,sep?MATTE:GLOSS)}}
+}
+/* ---------- petals: fallen ones, and two that drop ---------- */
+function petal(cx,cz,rot,scale,birth,group,param){
+  const c=Math.cos(rot), s=Math.sin(rot);
+  for(let j=0;j<20;j++){const v=(j+.5)/20, w=.62*Math.pow(Math.sin(Math.PI*(v*.86+.07)),.6)*(.35+.65*v);
+    for(let k=0;k<17;k++){const u=(k+.5)/17*2-1, x=(v-.5-.06*u*u*v)*scale, z=u*w*scale, y=(u*u*.17+(v-.5)**2*.22)*scale;
+      const lip=Math.abs(u)>.87||v>.9;
+      mark([cx+x*c-z*s,y,cz+x*s+z*c],[-u*.4*-s,1,-u*.4*c],lip?[.34,.27,.46]:[.085,.062,.12],.016,birth,group,param,GLOSS)}}
+}
+[[-.5,.28,.4,.2],[-.3,.5,2.5,.16],[.55,.12,-1.1,.17],[.3,-.45,1.6,.14]].forEach(([x,z,r,s])=>{
+  const n=data.length; petal(x,z,r,s,6.6,G_STATIC,0); for(let i=n;i<data.length;i+=F) data[i+1]+=PT+.012;
+});
+petal(0,0,.3,.19,11.5,G_FALL,0); petal(0,0,2.2,.17,13.6,G_FALL,1);
+/* dome knob, glass foot ring */
+const DR=.8, DH=1.72, DTOP=PT+DH+DR;
+lathe(0,0,[[.001,DTOP],[.045,DTOP+.01],[.03,DTOP+.04],[.075,DTOP+.085],[.055,DTOP+.14],[.001,DTOP+.165]],.011,.015,[.09,.07,.13],GLOSS,()=>10.85);
+lathe(0,0,[[DR+.02,PT+.004],[DR+.01,PT+.03]],.014,.014,[.34,.30,.48],GLOSS,a=>8.6+a*.04);
+/* opening burst */
+for(let k=0;k<90;k++){
+  const a=rnd()*TAU, r=rnd()*.34;
+  mark([EC[0]+Math.cos(a)*r,T+.05+rnd()*.15,Math.sin(a)*r],UP,[.62,.30,.22],.016+rnd()*rnd()*.05,rnd()*.35,G_BURST,0,GLOW);
+}
+const COUNT=data.length/F;
+
+/* ================= shaders ================= */
+function prog(vs,fs){
+  const p=gl.createProgram();
+  for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+    const h=gl.createShader(t); gl.shaderSource(h,'#version 300 es\nprecision highp float;\n'+s); gl.compileShader(h);
+    if(!gl.getShaderParameter(h,gl.COMPILE_STATUS)){hint.textContent=gl.getShaderInfoLog(h);throw new Error(gl.getShaderInfoLog(h))}
+    gl.attachShader(p,h);
+  }
+  gl.linkProgram(p); if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const U={}; return {p,u:n=>U[n]??(U[n]=gl.getUniformLocation(p,n))};
+}
+const CAM=`
+uniform mat3 uRot; uniform vec3 uTar; uniform float uDist,uAsp,uT; const float FOCAL=3.6;
+vec3 view(vec3 p){return uRot*(p-uTar);}
+vec4 project(vec3 w){float z=uDist-w.z; return vec4(w.x*FOCAL/uAsp, w.y*FOCAL, (z-uDist)*.11*z, z);}
+`;
+const marks=prog(CAM+`
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec3 aC;
+layout(location=3) in vec4 aA; layout(location=4) in vec3 aB;
+uniform highp sampler2D uProf; uniform vec4 uShp[${NB}]; uniform float uAz[${NB}];
+uniform vec3 uFlame[2]; uniform float uFire;
+out vec2 vUv,vQ; out vec3 vC; out float vA;
+vec2 profile(int id,float v){float x=clamp(v,0.,1.)*${S-1}.; int i=min(int(x),${S-2});
+  return mix(texelFetch(uProf,ivec2(i,id),0).xy,texelFetch(uProf,ivec2(i+1,id),0).xy,x-float(i));}
+vec3 rose(int id,float u,float v){
+  vec4 H=uShp[id]; float t=H.w,fid=float(id),u2=u*u; bool sep=H.x>.5;
+  vec2 p=profile(id, sep?v:v*(1.-.20*u2*u2-.055*exp(-u2*22.)*t));
+  float w=H.y*(sep?(1.-v*.92):(.24+.76*pow(max(sin(v*1.5707963),0.),.8)));
+  float phi=uAz[id]+u*min(w/max(p.x,.035),H.z), wave=v*v*v*t;
+  float r=p.x+u*.014+.026*u2*v*(1.-t)-.050*u2*u2*v*v*t+.014*sin(u*7.+fid*2.1)*wave;
+  float y=p.y+wave*(.024*sin(u*5.3+fid)+.010*sin(u*13.+fid*3.))+.045*u2*v*t;
+  vec3 o=vec3(r*cos(phi),y,r*sin(phi))*${RS};
+  o.yz=vec2(o.y*.825-o.z*.565, o.y*.565+o.z*.825);
+  return o+vec3(${HEAD.map(v=>v.toFixed(4))});
+}
+vec3 turn(vec3 p,float a){vec2 q=vec2(p.x,p.y-${HY}); float c=cos(a),s=sin(a);
+  return vec3(q.x*c-q.y*s, ${HY}+q.x*s+q.y*c, p.z);}
+void main(){
+  vec2 q=vec2((gl_VertexID&1)*2-1,(gl_VertexID&2)-1);
+  float size=aA.x, birth=aA.y, group=aA.z, param=aA.w, ch=aB.x, rn=aB.y, mat=aB.z;
+  vec3 p=aP, n=aN; float open=smoothstep(3.55,5.7,uT), lip=0.;
+  float k=clamp((uT-birth)/.45,0.,1.);
+  if(group==1.||group==2.){
+    float d=group==1.?0.:.22+param*.55;
+    float a=3.14159265*smoothstep(3.5+d,4.7+d,uT);
+    float bend=sin(a)*(group==1.?.06:.35)*(p.x/${BW}-.35);
+    n=vec3(n.x*cos(a)-n.y*sin(a), n.x*sin(a)+n.y*cos(a), n.z);
+    p=turn(p,a+bend);
+    if(p.x<0.&&n.y<0.&&group==2.) n=-n;
+  }else if(group==3.){
+    p.x=mix(p.x,(p.y/${T}-.5)*.22,open); p.y=mix(p.y,-.04,open);
+  }else if(group==4.){
+    int id=int(p.z); float u=p.x,v=p.y,e=.012;
+    p=rose(id,u,v);
+    n=normalize(cross(rose(id,u+e,v)-rose(id,u-e,v), rose(id,u,v+e)-rose(id,u,v-e))+1e-6);
+    if(dot(uRot*n,vec3(0,0,uDist)-view(p))<0.) n=-n;
+    if(id<${NPET}) lip=smoothstep(.87,.98,v)+.6*smoothstep(.9,1.,abs(u))*v;
+  }else if(group==5.){
+    float st=param<.5?11.8:14.2, f=clamp((uT-st)/2.6,0.,1.);
+    float side=param<.5?1.:-1.;
+    vec3 from=vec3(${HEAD[0].toFixed(3)}+side*.52,${HEAD[1].toFixed(3)}+.05,.25), to=vec3(side*.5,${(PT+.02).toFixed(3)},.34-param*.1);
+    float a=(1.-f)*(7.+param*2.), c=cos(a),s=sin(a), tilt=(1.-f)*sin(f*19.)*.9;
+    p.yz=mat2(cos(tilt),sin(tilt),-sin(tilt),cos(tilt))*p.yz;
+    p.xz=mat2(c,s,-s,c)*p.xz; n.xz=mat2(c,s,-s,c)*n.xz;
+    p+=mix(from,to,vec3(f,pow(f,1.35),f))+vec3(sin(f*11.)*.16,0.,cos(f*9.)*.08)*sin(f*3.14159);
+    k=clamp((uT-st+.3)/.3,0.,1.);
+  }
+  /* the open pages arch up from the gutter */
+  if(group<=2.&&p.y<${HY+.02}&&abs(p.x)<${BW}&&p.y>-.02){
+    float g=abs(p.x)/${BW}; p.y+=open*(.085*sin(min(g*2.4,3.14159))-.035*(1.-smoothstep(0.,.14,g)))*clamp(p.y/${HY},0.,1.)*(1.-smoothstep(.58,.75,g)*0.6);
+  }
+  float e=1.-pow(1.-k,3.);
+  if(group!=6.){
+    p+=(vec3(fract(rn*17.3),fract(rn*41.7),fract(rn*7.9))-.5)*.5*(1.-e);
+    vA=k>0.?1.:0.;
+  }else{
+    float a=clamp((uT-birth)/1.3,0.,1.);
+    p+=vec3((p.x-${EC[0]})*a*1.6, sin(rn*40.)*a*.35, p.z*a*1.6);
+    vA=smoothstep(0.,.1,a)*(1.-smoothstep(.55,1.,a));
+  }
+  vec3 w=view(p), N=normalize(uRot*n), V=normalize(vec3(0,0,uDist)-w);
+  if(dot(N,V)<0.) N=-N;
+  vec3 L=normalize(vec3(-.45,.65,.6));
+  float dif=max(dot(N,L),0.), spec=pow(max(dot(N,normalize(L+V)),0.),18.), fres=pow(1.-max(dot(N,V),0.),3.);
+  vec3 col=aC*(.55+.75*dif);
+  if(mat==1.) col+=aC*spec*.8+vec3(1.,.8,.45)*spec*.14;
+  if(mat==2.) col=aC*(.35+1.1*dif)+vec3(.55,.46,.78)*(spec*(group==4.?.24:.55)+fres*(group==4.?.13:.38));
+  if(mat==3.) col=aC*1.4;
+  if(group==4.&&mat==2.) col=col*(.35+.65*smoothstep(0.,.75,aP.y))+vec3(.55,.46,.76)*lip*(.17+.46*dif);
+  for(int i=0;i<2;i++){                 /* cold light thrown by the black fire */
+    vec3 d=uFlame[i]-p; float l2=dot(d,d);
+    float lit=max(dot(N,normalize(view(uFlame[i])-w)),0.)*.75+.25;
+    col+=(aC*.9+(group==4.?.003:.012))*vec3(.62,.52,1.)*lit*uFire*.75/(.3+l2*2.2);
+  }
+  col+=vec3(.9,.75,1.)*step(.001,k)*step(k,.85)*.22*step(rn,.35);
+  if(rn>.9985) col+=vec3(.5,.4,.7)*pow(max(sin(uT*2.+rn*3000.),0.),8.);
+  vC=col;
+  float grow=group==6.?1.:mix(.4,1.,e);
+  vec3 c=w+vec3(q*size*.62*grow,0.);
+  gl_Position=project(c);
+  if(vA<=0.) gl_Position=vec4(2,2,2,1);
+  int g=int(ch); vQ=q;
+  vUv=(vec2(g%16,g/16)+vec2(q.x*.36+.5,.5-q.y*.43))/vec2(16,6);
+  if(group==6.) vQ*=3.;
+}`,`
+uniform sampler2D uAtlas; in vec2 vUv,vQ; in vec3 vC; in float vA; out vec4 o;
+void main(){
+  float a=smoothstep(.1,.6,texture(uAtlas,vUv,-.5).a);
+  if(abs(vQ.x)>1.5){ if(a<.15) discard; o=vec4(vC*a*vA,a*vA); return; }   /* free-flying letters */
+  if(dot(vQ,vQ)>1.55 && a<.3) discard;
+  o=vec4(vC*(.66+.62*a),1);
+}`);
+
+/* glass dome */
+const glass=prog(CAM+`
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; out vec3 vN,vV,vP;
+void main(){vec3 w=view(aP); vN=uRot*aN; vV=vec3(0,0,uDist)-w; vP=aP; gl_Position=project(w);}`,`
+uniform float uRise,uT; in vec3 vN,vV,vP; out vec4 o;
+void main(){
+  float h=(vP.y-${PT.toFixed(3)})/${(DH+DR).toFixed(3)};
+  if(h>uRise) discard;
+  vec3 n=normalize(vN), v=normalize(vV); if(dot(n,v)<0.) n=-n;
+  float f=1.-max(dot(n,v),0.);
+  vec3 c=vec3(.42,.36,.66)*pow(f,3.2)*.42+vec3(.85,.82,1.)*smoothstep(.9,1.,f)*.2+vec3(.003,.002,.006);
+  float streak=exp(-pow((n.x+.66)*19.,2.))+.45*exp(-pow((n.x-.78)*30.,2.));
+  c+=vec3(.7,.66,.95)*streak*.16*smoothstep(0.,.15,h);
+  c+=vec3(.8,.7,1.)*exp(-pow((h-uRise)*45.,2.))*step(uRise,.995)*.8;
+  float speck=fract(sin(dot(floor(vP*85.),vec3(12.9,78.2,37.7)))*43758.5);
+  c+=vec3(.6,.55,.8)*step(.993,speck)*(.15+.3*f);
+  o=vec4(c,0);
+}`);
+const domeV=[];
+{const pr=[[DR,PT,1,0],[DR,PT+DH,1,0]];
+ for(let i=1;i<=24;i++){const a=i/24*Math.PI/2; pr.push([DR*Math.cos(a),PT+DH+DR*Math.sin(a),Math.cos(a),Math.sin(a)])}
+ for(let i=0;i+1<pr.length;i++) for(let k=0;k<96;k++){
+   const P=(j,kk)=>{const [r,y,nr,ny]=pr[j],a=kk/96*TAU,c=Math.cos(a),s=Math.sin(a);return [r*c,y,r*s,nr*c,ny,nr*s]};
+   domeV.push(...P(i,k),...P(i+1,k),...P(i,k+1),...P(i,k+1),...P(i+1,k),...P(i+1,k+1));
+ }}
+
+/* black fire, sparkles and drifting motes: camera-facing quads */
+const sprite=prog(CAM+`
+uniform vec3 uC; uniform vec2 uS; uniform float uLift; out vec2 v;
+void main(){v=vec2((gl_VertexID&1)*2-1,(gl_VertexID&2)-1);
+  gl_Position=project(view(uC)+vec3(v.x*uS.x,(v.y+uLift)*uS.y,.03));}`,`
+uniform sampler2D uAtlas; uniform float uT,uK,uMode,uSeed; in vec2 v; out vec4 o;
+float h(vec2 p){return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5453);}
+float noise(vec2 p){vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
+void main(){
+  if(uMode>.5){                                   /* star glint / mote */
+    float d=length(v), s=exp(-d*d*30.)+exp(-abs(v.x)*22.-abs(v.y)*3.)+exp(-abs(v.y)*22.-abs(v.x)*3.);
+    o=vec4(vec3(.85,.76,1.)*s*uK*max(1.-d,0.),0); return;
+  }
+  float y=(v.y+1.)*.5, t=uT*2.3+uSeed;
+  float sway=(noise(vec2(y*3.-t,uSeed))-.5)*.55*y;
+  float x=v.x+sway;
+  /* teardrop body with licking tongues */
+  float yy=(y-.1)/.74;
+  float w=.36*sqrt(max(yy,0.))*(1.-yy)*2.05*step(0.,yy)*step(yy,1.);
+  w+=(noise(vec2(x*5.+uSeed,y*7.-t*2.2))-.5)*.24*smoothstep(.15,.7,y)*step(.001,w);
+  float body=smoothstep(-.04,.035,w-abs(x))*step(0.,yy);
+  float tongue=step(.66,noise(vec2(x*7.,y*6.-t*2.6)))*smoothstep(.62,.72,y)*smoothstep(.98,.75,y)*smoothstep(.34,.05,abs(x));
+  body=max(body,tongue*.9);
+  float edge=exp(-pow((abs(x)-w)*15.,2.))*step(.001,w)+tongue*.9;
+  vec2 g=vec2(v.x*11.,y*17.-t*3.), id=floor(g), f=fract(g);
+  int c=1+int(h(id+uSeed)*93.);
+  float a=texture(uAtlas,(vec2(c%16,c/16)+f)/vec2(16,6)).a;
+  float halo=exp(-(v.x*v.x*5.5+pow((y-.42)*2.6,2.)*1.6))*smoothstep(1.,.7,abs(v.x))*smoothstep(0.,.15,y)*smoothstep(1.,.8,y);
+  vec3 col=vec3(.50,.36,.95)*halo*.55;
+  col=mix(col,vec3(.010,.004,.022)+vec3(.16,.09,.34)*a*(1.-y*.5),body);
+  col+=vec3(.82,.70,1.)*edge*(.45+.75*a);
+  o=vec4(col*uK,body*uK);
+}`);
+
+const QUAD=`out vec2 v; void main(){v=vec2((gl_VertexID<<1)&2,gl_VertexID&2); gl_Position=vec4(v*2.-1.,0,1);}`;
+const blur=prog(QUAD,`uniform sampler2D s; uniform vec2 d; in vec2 v; out vec4 o;
+void main(){vec3 c=texture(s,v).rgb*.227;
+ c+=(texture(s,v+d*1.385).rgb+texture(s,v-d*1.385).rgb)*.316;
+ c+=(texture(s,v+d*3.231).rgb+texture(s,v-d*3.231).rgb)*.07; o=vec4(c,1);}`);
+const comp=prog(QUAD,`uniform sampler2D s,b1,b2; uniform vec2 uAuraP,uF0,uF1; uniform float uAura,uFire,uAsp; in vec2 v; out vec4 o;
+float blob(vec2 p,float k){vec2 d=(v-p)*vec2(uAsp,1.); return exp(-dot(d,d)*k);}
+void main(){
+  vec4 c=texture(s,v);
+  float h=min(1.,uAsp*1.8);
+  vec3 bg=(vec3(.15,.035,.19)*blob(uAuraP,17./(h*h))+vec3(.20,.17,.34)*blob(uAuraP,75./(h*h)))*uAura
+         +vec3(.075,.052,.15)*(blob(uF0,55./(h*h))+blob(uF1,55./(h*h)))*uFire;
+  vec3 r=c.rgb+bg*(1.-c.a)+texture(b1,v).rgb*.22+texture(b2,v).rgb*.45*vec3(.95,.85,1.);
+  r=r/(1.+r*.16)*1.12;
+  r*=1.-smoothstep(.5,.95,length(v-.5))*.5;
+  o=vec4(r+(fract(sin(dot(gl_FragCoord.xy,vec2(12.99,78.23)))*43758.5)-.5)/255.,1);
+}`);
+
+/* ================= buffers ================= */
+function vao(arr,stride,layout,div){
+  const v=gl.createVertexArray(); gl.bindVertexArray(v);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(arr),gl.STATIC_DRAW);
+  layout.forEach(([n,off],l)=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,stride*4,off*4);gl.vertexAttribDivisor(l,div)});
+  return v;
+}
+const mVao=vao(data,F,[[3,0],[3,3],[3,6],[4,9],[3,13]],1), dVao=vao(domeV,6,[[3,0],[3,3]],0), empty=gl.createVertexArray();
+function tex(w,h,int,fmt,type,src,filter){
+  const t=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.texImage2D(gl.TEXTURE_2D,0,int,w,h,0,fmt,type,src);
+  for(const [p,v] of [[gl.TEXTURE_MIN_FILTER,filter],[gl.TEXTURE_MAG_FILTER,filter],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D,p,v);
+  return t;
+}
+const atlasTex=tex(atlas.width,atlas.height,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas,gl.LINEAR);
+gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+const profTex=tex(S,NB,gl.RGBA32F,gl.RGBA,gl.FLOAT,null,gl.NEAREST);
+let W,H,scene,half,quarter,made=[];
+function target(w,h,depth){
+  const t=tex(w,h,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,null,gl.LINEAR), f=gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,f); gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);
+  let rb=null;
+  if(depth){rb=gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER,rb); gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,w,h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,rb)}
+  made.push(()=>{gl.deleteTexture(t);gl.deleteFramebuffer(f);if(rb)gl.deleteRenderbuffer(rb)});
+  return {t,f,w,h};
+}
+function resize(){
+  made.forEach(f=>f()); made=[];
+  const d=Math.min(devicePixelRatio||1,2);
+  W=cv.width=Math.max(16,Math.round(cv.clientWidth*d)); H=cv.height=Math.max(16,Math.round(cv.clientHeight*d));
+  scene=target(W,H,true);
+  half=[target(W>>2||1,H>>2||1),target(W>>2||1,H>>2||1)]; quarter=[target(W>>3||1,H>>3||1),target(W>>3||1,H>>3||1)];
+}
+addEventListener('resize',resize); resize();
+
+/* ================= animation & input ================= */
+const q=new URLSearchParams(location.search);
+let time=+(q.get('t')||0), paused=q.has('t'), last=performance.now(), yawU=0, tiltU=0, zoom=1, pinch=0;
+const ptr=new Map();
+cv.onpointerdown=e=>{ptr.set(e.pointerId,[e.clientX,e.clientY]);cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{
+  const o=ptr.get(e.pointerId); if(!o) return; ptr.set(e.pointerId,[e.clientX,e.clientY]);
+  if(ptr.size===1){yawU+=(e.clientX-o[0])*.008; tiltU=Math.max(-.6,Math.min(1.2,tiltU+(e.clientY-o[1])*.006))}
+  else{const [a,b]=[...ptr.values()], d=Math.hypot(a[0]-b[0],a[1]-b[1]); if(pinch) zoom=Math.max(.6,Math.min(2.5,zoom*d/pinch)); pinch=d}
+};
+cv.onpointerup=cv.onpointercancel=e=>{ptr.delete(e.pointerId);pinch=0};
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.6,Math.min(2.5,zoom*Math.exp(-e.deltaY*.001)))},{passive:false});
+cv.ondblclick=()=>{yawU=tiltU=0;zoom=1};
+addEventListener('keydown',e=>{if(e.code==='Space'){paused=!paused;e.preventDefault()} if(e.key==='r'||e.key==='R'){time=0;paused=false}});
+
+/* camera keys: time, elevation, yaw, halfHeight, halfWidth, target x,y */
+const KEYS=[[0,1.5,0,.62,.55,.8,.34],[1.1,1.48,0,.7,.62,.8,.34],[2.5,1.18,-.12,1.25,1.05,.8,.25],[3.5,.82,-.42,1.45,1.18,.75,.2],
+  [4.6,.66,-.3,1.7,1.6,.2,.3],[5.8,.46,-.08,1.8,1.8,0,.45],[7.6,.27,0,2.15,1.82,0,1.2],[10.5,.21,0,2.3,1.82,0,1.42]];
+function camAt(t){
+  let i=0; while(i<KEYS.length-2&&t>KEYS[i+1][0]) i++;
+  const a=KEYS[i],b=KEYS[i+1], p=KEYS[i-1]||a, n=KEYS[i+2]||b, h=b[0]-a[0], s=clamp01((t-a[0])/h), s2=s*s, s3=s2*s;
+  return a.map((_,k)=>{                                     // monotone cubic: no stops, no overshoot
+    const d=(b[k]-a[k])/h, d0=a===p?0:(a[k]-p[k])/(a[0]-p[0]), d1=b===n?0:(n[k]-b[k])/(n[0]-b[0]);
+    const m=(x,y)=>x*y<=0?0:2*x*y/(x+y), m0=m(d0,d), m1=m(d,d1);
+    return (2*s3-3*s2+1)*a[k]+(s3-2*s2+s)*h*m0+(-2*s3+3*s2)*b[k]+(s3-s2)*h*m1;
+  });
+}
+const motes=Array.from({length:42},()=>[rnd(),rnd(),rnd(),rnd()]);
+
+function frame(now){
+  const dt=Math.max(0,Math.min(.05,(now-last)/1000)); last=now; if(!paused) time+=dt;
+  const t=time;
+  for(let i=0;i<NB;i++){
+    const lag=i<NPET?(1-i/(NPET-1))*1.5:0;
+    let o=smooth(8.7+lag,11+lag,t); if(i<NPET) o*=1+.015*Math.sin(t*1.1-i*.09)*smooth(13.5,15,t);
+    shape(i,o);
+  }
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,profTex);
+  gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,S,NB,gl.RGBA,gl.FLOAT,prof);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,atlasTex);
+
+  const [,el,yw,hh,hw,tx,ty]=camAt(t);
+  const elev=Math.max(-.05,Math.min(1.52,el+tiltU));
+  const yaw=yw+yawU+.13*Math.sin((t-10.5)*.34)*smooth(10.5,14,t);
+  const cy=Math.cos(yaw),sy=Math.sin(yaw),cx=Math.cos(elev),sx=Math.sin(elev);
+  const rot=[cy,sx*sy,-cx*sy, 0,cx,sx, sy,-sx*cy,cx*cy];
+  const asp=W/H, dist=Math.max(hh,hw/asp)*3.6/zoom, tar=[tx,ty,0];
+  const fire=smooth(7.3,8,t);
+  const toScreen=p=>{const d=[p[0]-tar[0],p[1]-tar[1],p[2]-tar[2]], v=[0,1,2].map(r=>rot[r]*d[0]+rot[3+r]*d[1]+rot[6+r]*d[2]), z=dist-v[2];
+    return [v[0]*3.6/asp/z*.5+.5, v[1]*3.6/z*.5+.5]};
+  const set=P=>{gl.useProgram(P.p); gl.uniformMatrix3fv(P.u('uRot'),false,rot); gl.uniform3fv(P.u('uTar'),tar);
+    gl.uniform1f(P.u('uDist'),dist); gl.uniform1f(P.u('uAsp'),asp); gl.uniform1f(P.u('uT'),t); gl.uniform1i(P.u('uAtlas'),0)};
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,scene.f); gl.viewport(0,0,W,H);
+  gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true);
+  set(marks);
+  gl.uniform1i(marks.u('uProf'),1); gl.uniform4fv(marks.u('uShp'),shp); gl.uniform1fv(marks.u('uAz'),az);
+  gl.uniform3fv(marks.u('uFlame'),FLAMES.flat()); gl.uniform1f(marks.u('uFire'),fire);
+  gl.bindVertexArray(mVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,COUNT);
+
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+  const rise=smooth(8.7,10.9,t)*1.02;
+  if(rise>0){ set(glass); gl.uniform1f(glass.u('uRise'),rise); gl.bindVertexArray(dVao); gl.drawArrays(gl.TRIANGLES,0,domeV.length/6); }
+  set(sprite); gl.bindVertexArray(empty);
+  const quad=(c,w,h,lift,mode,k,sd)=>{gl.uniform3fv(sprite.u('uC'),c); gl.uniform2f(sprite.u('uS'),w,h); gl.uniform1f(sprite.u('uLift'),lift);
+    gl.uniform1f(sprite.u('uMode'),mode); gl.uniform1f(sprite.u('uK'),k); gl.uniform1f(sprite.u('uSeed'),sd); gl.drawArrays(gl.TRIANGLE_STRIP,0,4)};
+  if(fire>0) FLAMES.forEach((p,i)=>quad(p,.3,.39*(.4+.6*fire),.72,0,fire,i*7.3+1));
+  const mk=smooth(9.5,11.5,t);
+  if(mk>0) for(const [a,b,c,d] of motes){
+    const y=(b+t*.018*(.4+d))%1, r=Math.sqrt(a)*DR*.86, an=c*TAU+t*.12*(d-.5);
+    quad([Math.cos(an)*r, PT+y*(DH+DR*.45), Math.sin(an)*r],.026,.026,0,1,mk*(.2+.55*Math.pow(.5+.5*Math.sin(t*2+d*40),3))*Math.sin(y*Math.PI),0);
+  }
+  const glint=(s,p,k)=>{const x=(t-s)/1.1; if(x>0&&x<1) quad(p,k,k,0,1,Math.sin(x*Math.PI)*1.3,0)};
+  glint(5.9,[0,Y0+.13,.94],.22); glint(11,[0,DTOP+.13,.08],.34);
+  if(t>13) glint(13+Math.floor((t-13)/3.1)*3.1,[-.3,HEAD[1]+.3,.45],.16);
+  gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+
+  gl.useProgram(blur.p); gl.uniform1i(blur.u('s'),0);
+  const pass=(src,dst,dx,dy)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,dst.f); gl.viewport(0,0,dst.w,dst.h);
+    gl.bindTexture(gl.TEXTURE_2D,src.t); gl.uniform2f(blur.u('d'),dx,dy); gl.drawArrays(gl.TRIANGLES,0,3)};
+  pass(scene,half[0],1/half[0].w,0); pass(half[0],half[1],0,1/half[0].h);
+  pass(half[1],quarter[0],2/quarter[0].w,0); pass(quarter[0],quarter[1],0,2/quarter[0].h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.viewport(0,0,W,H); gl.useProgram(comp.p);
+  [scene,half[1],quarter[1]].forEach((s,i)=>{gl.activeTexture(gl.TEXTURE0+i); gl.bindTexture(gl.TEXTURE_2D,s.t); gl.uniform1i(comp.u(['s','b1','b2'][i]),i)});
+  gl.uniform2fv(comp.u('uAuraP'),toScreen([0,HEAD[1]+.3,0]));
+  gl.uniform2fv(comp.u('uF0'),toScreen([FLAMES[0][0],FLAMES[0][1]+.12,FLAMES[0][2]]));
+  gl.uniform2fv(comp.u('uF1'),toScreen([FLAMES[1][0],FLAMES[1][1]+.12,FLAMES[1][2]]));
+  gl.uniform1f(comp.u('uAura'),smooth(7.8,10.5,t)); gl.uniform1f(comp.u('uFire'),fire); gl.uniform1f(comp.u('uAsp'),asp);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.activeTexture(gl.TEXTURE0);
+  hint.style.opacity=t>2&&t<12?0:1;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
