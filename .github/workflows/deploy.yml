@@ -22,6 +22,28 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v6
+      - name: Build page list
+        run: |
+          python3 - <<'EOF'
+          import html, json, pathlib, re
+          pages = []
+          for f in sorted(pathlib.Path(".").rglob("*")):
+              rel = f.as_posix()
+              if not f.is_file() or f.suffix.lower() not in (".html", ".htm"):
+                  continue
+              if rel.lower() == "index.html" or any(p.startswith(".") for p in f.parts):
+                  continue
+              text = f.read_text(encoding="utf-8", errors="ignore")
+              m = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+              name = " ".join(html.unescape(m.group(1)).split()) if m else ""
+              pages.append({"name": name or f.stem.replace("-", " ").title(), "file": rel})
+          data = json.dumps(pages).replace("<", "\\u003c")
+          index = pathlib.Path("index.html")
+          src = index.read_text(encoding="utf-8")
+          if "/*PAGES*/[]" not in src:
+              raise SystemExit("Marker /*PAGES*/[] not found in index.html")
+          index.write_text(src.replace("/*PAGES*/[]", data), encoding="utf-8")
+          EOF
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
