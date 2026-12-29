@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pages</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#000;color:#fff;font:16px/1.5 system-ui,sans-serif;padding:48px 20px}
+main{max-width:720px;margin:auto}
+h1{font-size:2.2rem}
+#status{color:#999;margin:4px 0 24px}
+li{list-style:none;display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:18px 0;border-top:1px solid #2a2a2a}
+ul{padding:0}
+.info{flex:1 1 280px;min-width:0}
+.name{font-weight:600}
+.url{color:#888;font-size:.85rem;overflow-wrap:anywhere}
+button,a.btn{background:#fff;color:#000;border:1px solid #fff;border-radius:6px;padding:8px 16px;font:600 .9rem system-ui,sans-serif;text-decoration:none;cursor:pointer}
+button:hover,a.btn:hover{background:#ccc}
+:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.file{color:#bbb;font-size:.9rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Pages</h1>
+<p id="status" role="status"></p>
+<ul id="list"></ul>
+</main>
+<script>
+// GitHub Actions fills this list during deployment
+const PAGES = /*PAGES*/[];
+
+async function copy(text, btn) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { prompt("Copy this link:", text); return; }
+  btn.textContent = "Copied";
+  setTimeout(() => btn.textContent = "Copy link", 1500);
+}
+
+function row({ name, file }) {
+  const url = new URL(file.split("/").map(encodeURIComponent).join("/"), location.href).href;
+  const li = document.createElement("li");
+  const info = document.createElement("div");
+  info.className = "info";
+  for (const [cls, text] of [["name", name], ["file", file], ["url", url]]) {
+    const d = document.createElement("div");
+    d.className = cls; d.textContent = text; info.append(d);
+  }
+  const open = document.createElement("a");
+  open.className = "btn"; open.textContent = "Open"; open.href = url; open.target = "_blank"; open.rel = "noopener";
+  const btn = document.createElement("button");
+  btn.textContent = "Copy link"; btn.onclick = () => copy(url, btn);
+  li.append(info, open, btn);
+  return li;
+}
+
+document.getElementById("list").append(...PAGES.map(row));
+document.getElementById("status").textContent = PAGES.length
+  ? `${PAGES.length} page${PAGES.length > 1 ? "s" : ""}`
+  : "No pages listed yet. Deploy with GitHub Actions to fill this list.";
+</script>
+</body>
+</html>
